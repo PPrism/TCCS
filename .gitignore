@@ -1,0 +1,12 @@
+bin/
+obj/
+publish/
+.vs/
+*.user
+*.suo
+*.cache
+*.iso
+*.zip
+Content/
+Prerequisites/
+

@@ -6,16 +6,16 @@ namespace TCCS.Handlers
 {
 	public sealed class XWBHandler : IDisposable
 	{
-		private BankData WaveBank;
+		private BankData WaveBank = new();
 		private readonly EndianReader Reader;
-		private WBEntryCompact[] CompactMeta;
-		private Header BankHeader;
+		private WBEntryCompact[] CompactMeta = [];
+		private Header BankHeader = new() { WBSignature = [] };
 		private Endianness FileEndian;
-		private WBEntryData[] Meta;
-		private string[] WaveNames;
+		private WBEntryData[] Meta = [];
+		private string[] WaveNames = [];
 		private List<byte[]?> Dpds = [];
-		private uint[][] SeekTable;
-		private byte[] WaveData;
+		private uint[]?[] SeekTable = [];
+		private byte[] WaveData = [];
 		private uint SeekEntries = 0;
 
 		internal static readonly (int X, int Y)[] ADPCMCoEfficients = [ (256, 0), (512, -256), (0, 0), (192, 64),
@@ -379,7 +379,7 @@ namespace TCCS.Handlers
 			}
 		}
 
-		private uint[] FindSeekTable(uint Index)
+		private uint[]? FindSeekTable(uint Index)
 		{
 			if (SeekTable == null || Index >= WaveBank.EntryCount || Index >= SeekTable.Length)
 				return null;
@@ -429,7 +429,7 @@ namespace TCCS.Handlers
 				set { BitField.Set(value, 3, 2, ref CompactValue); }
 			}
 
-			public static uint GetDuration(uint Length, BankData WaveBank, uint[] SeekTable, out uint SeekEntries)
+			public static uint GetDuration(uint Length, BankData WaveBank, uint[]? SeekTable, out uint SeekEntries)
 			{
 				SeekEntries = 0;
 				switch (WaveBank.CompactFormat.FormatTag)
@@ -720,11 +720,11 @@ namespace TCCS.Handlers
 		{
 			public BankFlags Flags;
 			public uint EntryCount;
-			public string BankName;
-			public uint NameElementSize; // Size of each CompactData name element, in bytes
-			public uint MetaElementSize; // Size of each CompactData meta-WaveBank element, in bytes
+			public string BankName = "";
+			public uint NameElementSize;
+			public uint MetaElementSize;
 			public uint Alignment;
-			public MiniWaveFormat CompactFormat; // Format WaveBank
+			public MiniWaveFormat CompactFormat;
 			public FileTime BuildTime;
 		}
 
