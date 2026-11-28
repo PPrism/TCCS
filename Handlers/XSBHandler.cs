@@ -23,7 +23,7 @@ namespace TCCS.Handlers
 
 		public string[] Names = [];
 
-		protected byte[] SBSignature { get; set; }
+		protected byte[] SBSignature { get; set; } = [];
 
 		private int CueNamesTableOffset;
 		private uint CueSet1Count, CueSet2Count, CueNamesLen;

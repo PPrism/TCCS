@@ -1,6 +1,8 @@
-﻿using System.Diagnostics;
-using System.IO.Compression;
+﻿using System.IO.Compression;
+using System.Runtime.InteropServices;
+using TCCS.Converters;
 using TCCS.EndianUtils;
+using TCCS.Extractors;
 using TCCS.Handlers;
 using static TCCS.Handlers.XWBHandler;
 
@@ -8,394 +10,515 @@ namespace TCCS
 {
 	class Program
 	{
+		[DllImport("kernel32.dll", SetLastError = true)]
+		private static extern uint GetConsoleProcessList(uint[] processList, uint processCount);
+
 		public struct WBEntry
 		{
-			public string Name;
+			public string? Name;
 			public byte[]? Dpds;
 			public byte[] Header, Data;
 			public uint[]? Seek;
 			public WaveFormat Format;
 			public MetaData Metadata;
-
-			internal WBEntry(WaveFormat EntryFormat, string EntryName, byte[] EntryHeader, MetaData EntryMeta, byte[] EntryData, byte[]? EntryDpds, uint[]? EntrySeek)
-			{
-				Format = EntryFormat;
-				Name = EntryName;
-				Header = EntryHeader;
-				Metadata = EntryMeta;
-				Data = EntryData;
-				Dpds = EntryDpds;
-				Seek = EntrySeek;
-			}
 		}
 
-		private static readonly string[] CompressedTypes =
-		[
-			".xpr",
-			".txt",
-			".str",
-			".ps",
-			".vs",
-			".xma",
-			".xsb",
-			".xgs",
-			".xwb",
-			".fnt"
-		];
+		private static readonly HashSet<string> CompressedTypes = new(StringComparer.OrdinalIgnoreCase)
+		{
+			".xpr", ".txt", ".str", ".ps", ".vs",
+			".xma", ".xsb", ".xgs", ".xwb", ".fnt"
+		};
 
 		internal static ushort BlockSetting { get; set; } = 128;
-		public static WBEntry[] Entries { get; set; } = [];
-		public static string[] SongNames { get; set; } = [];
-		private static IEnumerable<(int index, T value)> Enumerate<T>(IEnumerable<T> Collection) => Collection.Select((Index, Value) => (Value, Index));
 
-		private static void CopyDirectory(string SourcePath, string DestPath)
+		static int Main(string[] args)
 		{
-			DirectoryInfo SourceInfo = new(SourcePath);
-			Directory.CreateDirectory(DestPath);
+			int exitCode = Run(args);
+			PauseIfOwnConsole();
+			return exitCode;
+		}
 
-			foreach (FileInfo TargetInfo in SourceInfo.GetFiles())
+		private static void PauseIfOwnConsole()
+		{
+			if (Console.IsInputRedirected)
 			{
-				string TargetPath = Path.Combine(DestPath, TargetInfo.Name);
-				TargetInfo.CopyTo(TargetPath);
+				return;
 			}
-
-			DirectoryInfo[] Directories = SourceInfo.GetDirectories();
-			foreach (DirectoryInfo Subs in Directories)
+			try
 			{
-				string NewDestPath = Path.Combine(DestPath, Subs.Name);
-				CopyDirectory(Subs.FullName, NewDestPath);
+				uint[] procs = new uint[2];
+				uint count = GetConsoleProcessList(procs, (uint)procs.Length);
+				if (count == 1)
+				{
+					Console.WriteLine("press any key to close");
+					Console.ReadKey(true);
+				}
+			}
+			catch
+			{
 			}
 		}
 
-		static void Main()
+		private static int Run(string[] args)
 		{
-			Console.WriteLine("Please ensure this tool is running in the same directory as Terraria's asset folder, which should be named 'Content', and the 'Prerequisites' folder.");
-			Console.WriteLine("Press any key to continue:");
-			Console.ReadKey();
-			Console.Clear();
-			Console.WriteLine("Please select what version this content folder is for:");
-			Console.WriteLine("1) Initial Versions");
-			Console.WriteLine("2) Version 1.01");
-			Console.WriteLine("..or press any other key to exit.");
-			Console.Write("\r\nType the number for which option you wish to select: ");
-
-			byte VersionNum;
-			switch (Console.ReadKey().Key)
+			try
 			{
-				case ConsoleKey.D1:
-					VersionNum = 0;
-					break;
-				case ConsoleKey.D2:
-					VersionNum = 1;
-					break;
-				default:
-					return;
-			}
+				string? inputArg = null;
+				string? outArg = null;
+				string? prereqArg = null;
 
-			Console.Clear();
-
-			for (int CheckIdx = 0; CheckIdx < 2; CheckIdx++)
-			{
-				string FolderName = (CheckIdx == 1) ? "Prerequisites" : "Content";
-				Console.WriteLine("Now checking for the '" + FolderName + "' folder...");
-
-				if (Directory.Exists(FolderName))
+				for (int i = 0; i < args.Length; i++)
 				{
-					Console.WriteLine("Directory exists, proceeding...");
-				}
-				else
-				{
-					Console.WriteLine("Directory not found; Ensure this executable is placed in the same folder as the required folder.");
-					return;
-				}
-
-				Thread.Sleep(1000);
-
-				if (CheckIdx == 1)
-				{
-					Console.Clear();
-				}
-				else
-				{
-					Console.WriteLine();
-				}
-			}
-			string ContentPath = Directory.GetCurrentDirectory() + @"\Content";
-			string PrereqPath = Directory.GetCurrentDirectory() + @"\Prerequisites";
-			string[] FileEntries = Directory.GetFiles(ContentPath, "*", SearchOption.AllDirectories);
-
-			if (VersionNum == 0)
-			{
-				Console.WriteLine("For legal purposes, xDelta patches have been provided instead of source material. You will need xDelta v3.0.11 in the working directory of this suite.");
-				Console.WriteLine("This is needed so that some original files can be transformed in to data that can be used with the decompilation.");
-				Console.WriteLine("Type 'Y' once you have xDelta v3.0.11 in the same directory as this program and have named it 'xDelta3.exe':");
-				ConsoleKeyInfo DeltaReady = Console.ReadKey();
-
-				Console.WriteLine();
-
-				if (DeltaReady.Key == ConsoleKey.Y)
-				{
-					if (File.Exists("xDelta3.exe"))
+					if (args[i] == "--out" && i + 1 < args.Length)
 					{
-						Console.WriteLine("Executable found; Proceeding...");
-						Thread.Sleep(1000);
-						Console.Clear();
+						outArg = args[++i];
 					}
-					else
+					else if (args[i] == "--prereq" && i + 1 < args.Length)
 					{
-						Console.WriteLine("xDelta3 was not found in the current directory.");
-						Console.WriteLine("You need xDelta3 in order to proceed.");
-						return;
+						prereqArg = args[++i];
+					}
+					else if (args[i] == "--block" && i + 1 < args.Length && ushort.TryParse(args[++i], out ushort blk))
+					{
+						BlockSetting = blk;
+					}
+					else if (!args[i].StartsWith('-'))
+					{
+						inputArg = args[i];
 					}
 				}
-				else
+
+				string workDir = Directory.GetCurrentDirectory();
+				string contentPath = Path.GetFullPath(outArg ?? Path.Combine(workDir, "Content"));
+				string? prereqPath = FindPrerequisites(prereqArg, workDir);
+
+				var (kind, sourcePath) = ResolveInput(inputArg, workDir);
+				if (kind == InputKind.None || sourcePath == null)
 				{
-					Console.WriteLine("Input read failed, closing...");
-					return;
+					Console.WriteLine("drop an xbox 360 iso, stfs package, or Content folder here and run again");
+					return 1;
 				}
 
-				if (!File.Exists(ContentPath + @"\SoundsOld.zip"))
+				if (kind == InputKind.Iso)
 				{
-					ZipFile.CreateFromDirectory(ContentPath + @"\Sounds", ContentPath + @"\SoundsOld.zip");
+					Console.WriteLine($"found iso: {Path.GetFileName(sourcePath)}");
+					int count = XdvdfsReader.ExtractContent(sourcePath, contentPath);
+					Console.WriteLine($"extracted {count} files from iso");
 				}
-				Console.WriteLine("Patching...");
-				Process Patcher = new();
-				Patcher.StartInfo.FileName = "xDelta3.exe";
-				Patcher.StartInfo.Arguments = string.Format("-d -s {0} {1} {2}", "\"" + ContentPath + @"\SoundsOld.zip" + "\"", "\"" + PrereqPath + @"\Patches\Sounds.pat" + "\"", "\"" + ContentPath + @"\SoundsNew.zip" + "\"");
-				Patcher.StartInfo.UseShellExecute = false;
-				Patcher.StartInfo.RedirectStandardOutput = true;
-				Patcher.Start();
-				Patcher.WaitForExit();
-
-				Console.WriteLine("Extracting...");
-				ZipFile.ExtractToDirectory(ContentPath + @"\SoundsNew.zip", ContentPath + @"\Sounds", true);
-				Thread.Sleep(1000);
-				File.Delete(ContentPath + @"\SoundsNew.zip");
-				Console.WriteLine("Complete; proceeding...");
-				Thread.Sleep(1000);
-				Console.Clear();
-			}
-
-			if (VersionNum > 0)
-			{
-				Console.WriteLine("Content directories past the initial versions have compressed and encrypted data. This suite can handle them with the right tools.");
-				Console.WriteLine("Does the content directory need decompression to get the raw assets?");
-				Console.WriteLine("Type 'Y' if you require decompression to raw formats or 'N' if no decompression is needed:");
-				ConsoleKeyInfo DontTouch = Console.ReadKey();
-
-				Console.WriteLine();
-
-				if (DontTouch.Key == ConsoleKey.N)
+				else if (kind == InputKind.Stfs)
 				{
-					Console.WriteLine("Attempting to continue; Let's begin conversion...");
-					Thread.Sleep(1000);
-					Console.Clear();
+					Console.WriteLine($"found stfs package: {Path.GetFileName(sourcePath)}");
+					using FileStream fs = new(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+					int count = StfsReader.ExtractContent(fs, 0, contentPath);
+					Console.WriteLine($"extracted {count} files from package");
 				}
-				else if (DontTouch.Key == ConsoleKey.Y)
+				else if (kind == InputKind.ContentDir)
 				{
-					if (File.Exists("xbdecompress.exe") && File.Exists("unbundler.exe") && File.Exists("xma2encode.exe") && File.Exists("xwmaencode.exe"))
+					Console.WriteLine($"using Content folder: {sourcePath}");
+					if (!Path.GetFullPath(sourcePath).Equals(contentPath, StringComparison.OrdinalIgnoreCase))
 					{
-						Console.WriteLine("Required executables found; Let's begin conversion...");
-						Thread.Sleep(1000);
-						Console.Clear();
-
-						for (int FileIdx = 0; FileIdx < FileEntries.Length; FileIdx++)
+						if (Directory.Exists(contentPath))
 						{
-							FileInfo CurrentFile = new(FileEntries[FileIdx]);
+							Directory.Delete(contentPath, true);
+						}
+						CopyDirectory(sourcePath, contentPath);
+					}
+				}
 
-							if (CompressedTypes.Contains(CurrentFile.Extension))
+				string[] allFiles = Directory.GetFiles(contentPath, "*", SearchOption.AllDirectories);
+				bool is101OrNewer = DetectVersion101(allFiles);
+				Console.WriteLine(is101OrNewer ? "detected version 1.01+" : "detected initial version");
+
+				if (is101OrNewer)
+				{
+					int decompCount = 0;
+					int xprCount = 0;
+					int xmaCount = 0;
+
+					foreach (string file in allFiles)
+					{
+						string ext = Path.GetExtension(file);
+						if (!CompressedTypes.Contains(ext))
+						{
+							continue;
+						}
+
+						if (XbxDecompressor.TryDecompressFile(file))
+						{
+							decompCount++;
+						}
+
+						if (ext.Equals(".xpr", StringComparison.OrdinalIgnoreCase))
+						{
+							string tgaPath = Path.ChangeExtension(file, ".tga");
+							if (Xpr2Unpacker.TryUnpackToTga(file, tgaPath))
 							{
-								Process Decompresser = new();
-								Decompresser.StartInfo.FileName = "xbdecompress.exe";
-								Decompresser.StartInfo.Arguments = string.Format("/Y {0} {1}", "\"" + CurrentFile.FullName + "\"", "\"" + CurrentFile.Directory + "\""); // We need the escaped quotes to support paths with spaces in them.
-								Decompresser.StartInfo.UseShellExecute = false;
-								Decompresser.StartInfo.RedirectStandardOutput = true;
-								Decompresser.Start();
-								Decompresser.WaitForExit();
-
-								if (CurrentFile.Extension == ".xpr")
-								{
-									try
-									{
-										Process Unbundler = new();
-										Unbundler.StartInfo.FileName = "unbundler.exe";
-										Unbundler.StartInfo.Arguments = "\"" + CurrentFile.FullName + "\"";
-										Unbundler.StartInfo.UseShellExecute = false;
-										Unbundler.StartInfo.RedirectStandardOutput = true;
-										Unbundler.Start();
-										Unbundler.WaitForExit();
-
-										string BasicName = Path.GetFileNameWithoutExtension(CurrentFile.FullName);
-										string Output = CurrentFile.FullName[..^3] + "tga";
-
-										File.Move(BasicName + ".tga", Output); // Unbundler does not allow for the output file to be sent to the source directory, so we need to move the .tga files from the .xpr files we have.
-										File.Delete(CurrentFile.FullName);
-									}
-									catch (FileNotFoundException) // There exist a couple of files that seem to be bundled incorrectly, so Unbundler cannot unpack a .tga file (or any file), leading to an exception; we need to continue regardless.
-									{
-										continue;
-									}
-								}
-
-								if (CurrentFile.Extension == ".xma")
-								{
-									string Output = CurrentFile.FullName[..^3] + "wav";
-									Process Converter = new();
-									Converter.StartInfo.FileName = "xma2encode.exe";
-									Converter.StartInfo.Arguments = string.Format("{0} /DecodeToPCM {1}", "\"" + CurrentFile.FullName + "\"", "\"" + Output + "\"");
-									Converter.StartInfo.UseShellExecute = false;
-									Converter.StartInfo.RedirectStandardOutput = true;
-									Converter.Start();
-									Converter.WaitForExit();
-									File.Delete(CurrentFile.FullName); // For the purpose of efficiency, I'm gonna delete every source file that can produce another one (e.g. no .xma if we got a .wav)
-								}
+								File.Delete(file);
+								xprCount++;
 							}
 						}
-					}
-					else
-					{
-						Console.WriteLine("One of the following files is not found in the working directory:");
-						Console.WriteLine("- xbdecompress.exe\n- unbundler.exe\n- xma2encode.exe\n- xwmaencode.exe");
-						Console.WriteLine("Ensure these 4 files are placed in the same directory as this executable.");
-						Console.WriteLine("You will also need the 3 decompressor dependencies: xbdm.dll, msvcp71.dll, and msvcr71.dll.");
-						return;
-					}
-				}
-				else
-				{
-					Console.WriteLine("Input read failed, closing...");
-					return;
-				}
-			}
-
-			Console.WriteLine("Checking for required music files...");
-
-			DirectoryInfo RunDirectory = new(Environment.CurrentDirectory);
-			string TotalDirectory = RunDirectory.FullName;
-			byte Found = 0;
-			for (int FileIdx = 0; FileIdx < FileEntries.Length; FileIdx++)
-			{
-				FileInfo CurrentFile = new(FileEntries[FileIdx]);
-				string RelativePath = CurrentFile.FullName[(TotalDirectory.Length + 1)..];
-
-				if (CurrentFile.Extension == ".xsb")
-				{
-					using var SoundsFile = new FileStream(RelativePath, FileMode.Open, FileAccess.Read);
-					using var Reader = new XSBHandler(SoundsFile);
-					SongNames = [.. Reader.Names]; // The soundbanks contain the WaveNames of each song.
-					SoundsFile.Close();
-					Found++;
-				}
-
-				if (CurrentFile.Extension == ".xwb")
-				{
-					using var MusicStream = new FileStream(RelativePath, FileMode.Open, FileAccess.Read);
-
-					using (var Reader = new XWBHandler(MusicStream))
-					{
-						Entries = new WBEntry[Reader.Count];
-						for (uint SongID = 0; SongID < Reader.Count; SongID++)
+						else if (ext.Equals(".xma", StringComparison.OrdinalIgnoreCase))
 						{
-							WaveFormat Format = Reader.GetWaveFormat(SongID);
-							MemoryStream EntryHeaderStream = new();
-							EndianWriter HeaderWriter = new(EntryHeaderStream, EndianWriter.Endianness.Little);
-
-							HeaderWriter.Write((ushort)Format.Encoding);
-							HeaderWriter.Write((ushort)Format.Channels);
-							HeaderWriter.Write(Format.SampleRate);
-							HeaderWriter.Write(Format.AvgBytesPerSecond);
-							HeaderWriter.Write((ushort)Format.BlockAlignment);
-							HeaderWriter.Write((ushort)Format.BitDepth);
-							HeaderWriter.Write((ushort)Format.ExtraSize.Length);
-
-							byte[] EntryArray = EntryHeaderStream.ToArray();
-							byte[] EntryHeader = new byte[EntryArray.Length + Format.ExtraSize.Length];
-							Buffer.BlockCopy(EntryArray, 0, EntryHeader, 0, EntryArray.Length);
-							Buffer.BlockCopy(Format.ExtraSize, 0, EntryHeader, EntryArray.Length, Format.ExtraSize.Length);
-
-							Entries[SongID].Header = EntryHeader;
-							Entries[SongID].Format = Format;
-							Entries[SongID].Name = Reader.GetName(SongID); // Unused here, but it remains for clarity.
-							Entries[SongID].Metadata = Reader.GetMetadata(SongID);
-							Entries[SongID].Dpds = Reader.GetDpds(SongID);
-
-							uint[] Seeks = [];
-							if (Entries[SongID].Format.Encoding >= EncodingType.WMAudio2 && Entries[SongID].Format.Encoding <= EncodingType.XMA2) // WMA2/3 & XMA1/2
-							{
-								Seeks = Reader.GetSeekTable(SongID);
-							}
-							Entries[SongID].Seek = Seeks;
-
-							Entries[SongID].Data = Reader.GetWaveData(SongID);
+							string wavPath = Path.ChangeExtension(file, ".wav");
+							var (pcm, sr, ch) = AudioDecoder.DecodeContainerToPcm16(File.ReadAllBytes(file));
+							AudioDecoder.WritePcm16Wav(wavPath, pcm, sr, ch);
+							File.Delete(file);
+							xmaCount++;
 						}
 					}
-					MusicStream.Close();
-					Found++;
-				}
-			}
 
-			if (Found == 2)
-			{
-
-				Console.WriteLine("What would you like the block alignment to be set at? (Default: 128)");
-				Console.WriteLine("Please select your option below:");
-				int MinBlock = 32;
-				for (int i = 1; MinBlock <= 1024; i++, MinBlock *= 2)
-				{
-					Console.WriteLine($"{i}) {MinBlock}");
-				}
-
-				BlockSetting = (ushort)Console.ReadKey().Key;
-				if (BlockSetting >= ((byte)ConsoleKey.D1) && ((byte)ConsoleKey.D6) <= 54)
-				{
-					BlockSetting -= (byte)ConsoleKey.D1; // For the below equation, we get a number between 0 and 5.
-					BlockSetting = (ushort)Math.Pow(2, BlockSetting + 5); // Gets us 32, 64, 128, 256, 512, or 1024.
+					Console.WriteLine($"converted {decompCount} lzx, {xprCount} xpr, {xmaCount} xma");
 				}
 				else
 				{
-					BlockSetting = 128;
+					string soundsDir = Path.Combine(contentPath, "Sounds");
+					int sfxCount = XnbSoundConverter.ConvertSoundsDirectory(soundsDir);
+					Console.WriteLine($"converted {sfxCount} xbox sfx to pc xnb");
 				}
 
-				Console.WriteLine();
-				Console.WriteLine("Extracting music...");
-				Directory.CreateDirectory(ContentPath + @"\ExtMusic");
-				foreach (var (Index, Entry) in Enumerate(Entries))
+				ConvertMusic(contentPath);
+
+				if (prereqPath == null)
 				{
-					WaveWriter WaveWriter = new(Entry.Format,
-						Entry.Name,
-						Entry.Header,
-						Entry.Metadata,
-						Entry.Data,
-						Entry.Dpds,
-						Entry.Seek,
-						EndianReader.Endianness.Little);
-					WaveWriter.Write(SongNames[Index], ContentPath + @"\ExtMusic");
+					prereqPath = DownloadPrerequisites(Path.Combine(AppContext.BaseDirectory, "Prerequisites"));
+				}
+				if (prereqPath == null)
+				{
+					Console.WriteLine("missing Prerequisites folder (ogc needs Achievements/Fonts/UI from it)");
+					return 1;
+				}
+				ApplyPrerequisites(prereqPath, contentPath);
+				Console.WriteLine("applied prerequisites");
+
+				Console.WriteLine($"done -> {contentPath}");
+				return 0;
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine($"failed: {ex.Message}");
+				return 1;
+			}
+		}
+
+		private static bool DetectVersion101(string[] files)
+		{
+			foreach (string file in files)
+			{
+				string ext = Path.GetExtension(file);
+				if (ext.Equals(".xpr", StringComparison.OrdinalIgnoreCase) || ext.Equals(".xma", StringComparison.OrdinalIgnoreCase))
+				{
+					return true;
+				}
+				if (CompressedTypes.Contains(ext) && XbxDecompressor.IsCompressed(file))
+				{
+					return true;
 				}
 			}
-			else
+			return false;
+		}
+
+		private static void ConvertMusic(string contentPath)
+		{
+			string[] xsbFiles = Directory.GetFiles(contentPath, "*.xsb", SearchOption.AllDirectories);
+			string[] xwbFiles = Directory.GetFiles(contentPath, "*.xwb", SearchOption.AllDirectories);
+
+			if (xsbFiles.Length == 0 || xwbFiles.Length == 0)
 			{
-				Console.WriteLine("Music files are either missing or in excess. Ensure only 1 .xwb and .xsb are present inside of the content directory.");
+				Console.WriteLine("no xsb/xwb music bank found, skipping music");
 				return;
 			}
 
-			Console.WriteLine("Wave bank successfully split and converted to ADPCM Format.");
-			Console.WriteLine("Press any key to continue:");
-			Console.ReadKey();
+			string[] songNames;
+			using (var xsbStream = new FileStream(xsbFiles[0], FileMode.Open, FileAccess.Read))
+			using (var xsbReader = new XSBHandler(xsbStream))
+			{
+				songNames = [.. xsbReader.Names];
+			}
 
-			Console.Clear();
+			WBEntry[] entries;
+			using (var xwbStream = new FileStream(xwbFiles[0], FileMode.Open, FileAccess.Read))
+			using (var xwbReader = new XWBHandler(xwbStream))
+			{
+				entries = new WBEntry[xwbReader.Count];
+				for (uint songId = 0; songId < xwbReader.Count; songId++)
+				{
+					WaveFormat fmt = xwbReader.GetWaveFormat(songId);
+					MemoryStream hdrStream = new();
+					EndianWriter hdrWriter = new(hdrStream, EndianWriter.Endianness.Little);
+					hdrWriter.Write((ushort)fmt.Encoding);
+					hdrWriter.Write((ushort)fmt.Channels);
+					hdrWriter.Write(fmt.SampleRate);
+					hdrWriter.Write(fmt.AvgBytesPerSecond);
+					hdrWriter.Write((ushort)fmt.BlockAlignment);
+					hdrWriter.Write((ushort)fmt.BitDepth);
+					hdrWriter.Write((ushort)fmt.ExtraSize.Length);
 
-			Console.WriteLine("Moving stuff around...");
-			Directory.Move(ContentPath + @"\Fonts", ContentPath + @"\FontsOld");
-			CopyDirectory(PrereqPath + @"\Content\Fonts", ContentPath + @"\Fonts");
-			CopyDirectory(PrereqPath + @"\Content\Achievements", ContentPath + @"\Achievements");
-			CopyDirectory(PrereqPath + @"\Content\Images", ContentPath + @"\Images");
-			CopyDirectory(PrereqPath + @"\Content\UI", ContentPath + @"\UI");
-			File.Copy(PrereqPath + @"\Content\ACB.tga", ContentPath + @"\ACB.tga", true);
-			File.Copy(PrereqPath + @"\Content\PEGI.xnb", ContentPath + @"\PEGI.xnb", true);
-			File.Copy(PrereqPath + @"\Content\USK.xnb", ContentPath + @"\USK.xnb", true);
-			Console.WriteLine();
-			Console.WriteLine("Content folder setup completed successfully.");
-			return;
+					byte[] baseHdr = hdrStream.ToArray();
+					byte[] fullHdr = new byte[baseHdr.Length + fmt.ExtraSize.Length];
+					Buffer.BlockCopy(baseHdr, 0, fullHdr, 0, baseHdr.Length);
+					Buffer.BlockCopy(fmt.ExtraSize, 0, fullHdr, baseHdr.Length, fmt.ExtraSize.Length);
+
+					entries[songId].Header = fullHdr;
+					entries[songId].Format = fmt;
+					entries[songId].Name = xwbReader.GetName(songId);
+					entries[songId].Metadata = xwbReader.GetMetadata(songId);
+					entries[songId].Dpds = xwbReader.GetDpds(songId);
+					entries[songId].Seek = (fmt.Encoding >= EncodingType.WMAudio2 && fmt.Encoding <= EncodingType.XMA2)
+						? xwbReader.GetSeekTable(songId)
+						: [];
+					entries[songId].Data = xwbReader.GetWaveData(songId);
+				}
+			}
+
+			string extMusicDir = Path.Combine(contentPath, "ExtMusic");
+			if (Directory.Exists(extMusicDir))
+			{
+				Directory.Delete(extMusicDir, true);
+			}
+			Directory.CreateDirectory(extMusicDir);
+
+			for (int i = 0; i < entries.Length; i++)
+			{
+				string songName = i < songNames.Length && !string.IsNullOrWhiteSpace(songNames[i])
+					? songNames[i]
+					: $"Music_{i}";
+				WaveWriter writer = new(
+					entries[i].Format,
+					entries[i].Name,
+					entries[i].Header,
+					entries[i].Metadata,
+					entries[i].Data,
+					entries[i].Dpds,
+					entries[i].Seek,
+					EndianReader.Endianness.Little);
+				writer.Write(songName, extMusicDir);
+			}
+
+			Console.WriteLine($"converted {entries.Length} music tracks");
+		}
+
+		private static void ApplyPrerequisites(string prereqPath, string contentPath)
+		{
+			string prereqContent = Path.Combine(prereqPath, "Content");
+			string fontsDir = Path.Combine(contentPath, "Fonts");
+			string fontsOldDir = Path.Combine(contentPath, "FontsOld");
+
+			if (Directory.Exists(fontsDir))
+			{
+				if (Directory.Exists(fontsOldDir))
+				{
+					Directory.Delete(fontsOldDir, true);
+				}
+				Directory.Move(fontsDir, fontsOldDir);
+			}
+
+			foreach (string sub in new[] { "Fonts", "Achievements", "Images", "UI" })
+			{
+				string srcSub = Path.Combine(prereqContent, sub);
+				if (Directory.Exists(srcSub))
+				{
+					CopyDirectory(srcSub, Path.Combine(contentPath, sub));
+				}
+			}
+
+			foreach (string file in new[] { "ACB.tga", "PEGI.xnb", "USK.xnb" })
+			{
+				string srcFile = Path.Combine(prereqContent, file);
+				if (File.Exists(srcFile))
+				{
+					File.Copy(srcFile, Path.Combine(contentPath, file), true);
+				}
+			}
+		}
+
+		private static void CopyDirectory(string sourcePath, string destPath)
+		{
+			DirectoryInfo srcInfo = new(sourcePath);
+			Directory.CreateDirectory(destPath);
+
+			foreach (FileInfo file in srcInfo.GetFiles())
+			{
+				file.CopyTo(Path.Combine(destPath, file.Name), true);
+			}
+
+			foreach (DirectoryInfo sub in srcInfo.GetDirectories())
+			{
+				CopyDirectory(sub.FullName, Path.Combine(destPath, sub.Name));
+			}
+		}
+
+		private static string? FindPrerequisites(string? explicitPath, string workDir)
+		{
+			List<string> candidates = [];
+			if (!string.IsNullOrEmpty(explicitPath))
+			{
+				candidates.Add(explicitPath);
+			}
+
+			foreach (string start in new[] { workDir, AppContext.BaseDirectory })
+			{
+				string? cur = start;
+				for (int up = 0; up < 6 && !string.IsNullOrEmpty(cur); up++)
+				{
+					candidates.Add(Path.Combine(cur, "Prerequisites"));
+					candidates.Add(Path.Combine(cur, "Prerequisites", "Prerequisites"));
+					cur = Directory.GetParent(cur)?.FullName;
+				}
+			}
+
+			foreach (string dir in candidates)
+			{
+				if (Directory.Exists(Path.Combine(dir, "Content")))
+				{
+					return Path.GetFullPath(dir);
+				}
+			}
+			return null;
+		}
+
+		private static string? DownloadPrerequisites(string targetPrereqDir)
+		{
+			const string url = "https://github.com/PPrism/TCCS/releases/download/1.01/Prerequisites.zip";
+			try
+			{
+				Console.WriteLine("downloading Prerequisites");
+				string tempZip = Path.Combine(Path.GetTempPath(), $"tccs_prereq_{Guid.NewGuid():N}.zip");
+				string tempDir = Path.Combine(Path.GetTempPath(), $"tccs_prereq_{Guid.NewGuid():N}");
+				try
+				{
+					using HttpClient client = new();
+					client.DefaultRequestHeaders.UserAgent.ParseAdd("TCCS/1.0");
+					byte[] data = client.GetByteArrayAsync(url).GetAwaiter().GetResult();
+					File.WriteAllBytes(tempZip, data);
+					ZipFile.ExtractToDirectory(tempZip, tempDir, true);
+
+					string? srcContent = Directory.GetDirectories(tempDir, "Content", SearchOption.AllDirectories).FirstOrDefault();
+					if (srcContent == null)
+					{
+						return null;
+					}
+
+					string destContent = Path.Combine(targetPrereqDir, "Content");
+					CopyDirectory(srcContent, destContent);
+					return Path.GetFullPath(targetPrereqDir);
+				}
+				finally
+				{
+					if (File.Exists(tempZip)) File.Delete(tempZip);
+					if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+				}
+			}
+			catch
+			{
+				return null;
+			}
+		}
+
+		private static (InputKind Kind, string? Path) ResolveInput(string? inputArg, string workDir)
+		{
+			if (!string.IsNullOrEmpty(inputArg))
+			{
+				string full = Path.GetFullPath(inputArg);
+				if (File.Exists(full))
+				{
+					return ClassifyFile(full);
+				}
+				if (Directory.Exists(full))
+				{
+					string nestedContent = Path.Combine(full, "Content");
+					if (Directory.Exists(nestedContent))
+					{
+						return (InputKind.ContentDir, nestedContent);
+					}
+					return (InputKind.ContentDir, full);
+				}
+				return (InputKind.None, null);
+			}
+
+			List<string> filesToCheck = [];
+			CollectCandidateFiles(workDir, 0, 2, filesToCheck);
+
+			foreach (string file in filesToCheck)
+			{
+				if (file.EndsWith(".iso", StringComparison.OrdinalIgnoreCase))
+				{
+					var res = ClassifyFile(file);
+					if (res.Kind == InputKind.Iso)
+					{
+						return res;
+					}
+				}
+			}
+
+			foreach (string file in filesToCheck)
+			{
+				var fi = new FileInfo(file);
+				if (fi.Length >= 1024 * 1024 && !file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+				{
+					var res = ClassifyFile(file);
+					if (res.Kind == InputKind.Stfs)
+					{
+						return res;
+					}
+				}
+			}
+
+			string localContent = Path.Combine(workDir, "Content");
+			if (Directory.Exists(localContent))
+			{
+				return (InputKind.ContentDir, localContent);
+			}
+
+			return (InputKind.None, null);
+		}
+
+		private static void CollectCandidateFiles(string dir, int depth, int maxDepth, List<string> results)
+		{
+			string name = Path.GetFileName(dir);
+			if (depth > 0 && (name.Equals("Prerequisites", StringComparison.OrdinalIgnoreCase)
+				|| name.Equals("TCCS-main", StringComparison.OrdinalIgnoreCase)
+				|| name.Equals("Content", StringComparison.OrdinalIgnoreCase)
+				|| name.Equals("bin", StringComparison.OrdinalIgnoreCase)
+				|| name.Equals("obj", StringComparison.OrdinalIgnoreCase)))
+			{
+				return;
+			}
+
+			try
+			{
+				results.AddRange(Directory.GetFiles(dir));
+				if (depth < maxDepth)
+				{
+					foreach (string sub in Directory.GetDirectories(dir))
+					{
+						CollectCandidateFiles(sub, depth + 1, maxDepth, results);
+					}
+				}
+			}
+			catch
+			{
+			}
+		}
+
+		private static (InputKind Kind, string? Path) ClassifyFile(string path)
+		{
+			using FileStream fs = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+			if (XdvdfsReader.TryFindPartition(fs, out _))
+			{
+				return (InputKind.Iso, path);
+			}
+			if (StfsReader.IsStfs(fs, 0))
+			{
+				return (InputKind.Stfs, path);
+			}
+			return (InputKind.None, null);
+		}
+
+		private enum InputKind
+		{
+			None,
+			Iso,
+			Stfs,
+			ContentDir
 		}
 	}
 }

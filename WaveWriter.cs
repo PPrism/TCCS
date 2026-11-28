@@ -1,6 +1,5 @@
-﻿using NAudio.Wave;
-using System.Diagnostics;
-using System.Text;
+﻿using System.Text;
+using TCCS.Converters;
 using TCCS.EndianUtils;
 using static TCCS.Handlers.XWBHandler;
 
@@ -10,7 +9,7 @@ namespace TCCS
 	{
 		private const uint SampleRate = 44100;
 		private const ushort ChannelCount = 2;
-		private static readonly ushort BlockAlignment = Program.BlockSetting;
+		private readonly ushort BlockAlignment;
 
 		public int HeaderSize = 16;
 		public int XMA2Size = 34;
@@ -25,33 +24,33 @@ namespace TCCS
 
 		public XMAData Parameters = new();
 		public Guid ExtSubfmt;
-		private WaveStream? WaveData;
-		private WaveFormat Format;
+		private readonly WaveFormat Format;
 
 		public byte[] Header, Data, Dpds = [];
 		public byte[]? ExtSubfmtBytes, Remainder, ExtRemainder;
-		private byte[] SampleBufferA = new byte[BlockAlignment]; // ADPCM
-		private static readonly short[] SampleBufferP = new short[(BlockAlignment * 2) - 24]; // PCM
-		private readonly byte[] TempBuffer = new byte[SampleBufferP.Length * 2];
+		private byte[] SampleBufferA;
+		private readonly short[] SampleBufferP;
 		public byte[] RIFF = Encoding.ASCII.GetBytes("WAVE");
 
 		private readonly int[] AdaptionTable =
 		[
-				230, 230, 230, 230,
-				307, 409, 512, 614,
-				768, 614, 512, 409,
-				307, 230, 230, 230,
+			230, 230, 230, 230,
+			307, 409, 512, 614,
+			768, 614, 512, 409,
+			307, 230, 230, 230,
 		];
 
-		public WaveWriter(WaveFormat WaveFormat, string WaveName, byte[] WaveHeader, MetaData WaveMeta, byte[] WaveData, byte[]? WaveDpds, uint[]? WaveSeek, EndianReader.Endianness Endian)
+		public WaveWriter(WaveFormat WaveFormat, string? WaveName, byte[] WaveHeader, MetaData WaveMeta, byte[] WaveData, byte[]? WaveDpds, uint[]? WaveSeek, EndianReader.Endianness Endian)
 		{
+			BlockAlignment = Program.BlockSetting;
+			SampleBufferA = new byte[BlockAlignment];
+			SampleBufferP = new short[(BlockAlignment * 2) - 24];
+
 			Format = WaveFormat;
-			// Name = WaveName;
 			Header = WaveHeader;
-			// Meta = WaveMeta;
 			Data = WaveData;
-			Dpds = WaveDpds;
-			Seek = WaveSeek;
+			Dpds = WaveDpds ?? [];
+			Seek = WaveSeek ?? [];
 
 			MemoryStream EntryDetails = new(Header);
 			EndianReader EntryReader = new(EntryDetails, Endian);
@@ -116,7 +115,7 @@ namespace TCCS
 			}
 		}
 
-		public void Write(string SongName, string Directory)
+		public void Write(string SongName, string DirectoryPath)
 		{
 			MemoryStream EntryStream = new();
 			EndianWriter EntryWriter = new(EntryStream, EndianWriter.Endianness.Little);
@@ -153,12 +152,12 @@ namespace TCCS
 					EntryWriter.Write(ExtValidBitRate);
 					EntryWriter.Write(ExtChannelMask);
 					EntryWriter.Write(ExtSubfmt.ToByteArray());
-					if (ExtRemainder.Length > 0)
+					if (ExtRemainder != null && ExtRemainder.Length > 0)
 					{
 						EntryWriter.Write(ExtRemainder);
 					}
 				}
-				if (Remainder.Length > 0)
+				if (Remainder != null && Remainder.Length > 0)
 				{
 					EntryWriter.Write(Remainder);
 				}
@@ -177,7 +176,7 @@ namespace TCCS
 
 			MemoryStream WaveStream = new();
 			EndianWriter StreamWriter = new(WaveStream, EndianWriter.Endianness.Little);
-			if (Format.Encoding == EncodingType.WMAudio2 | Format.Encoding == EncodingType.WMAudio3)
+			if (Format.Encoding == EncodingType.WMAudio2 || Format.Encoding == EncodingType.WMAudio3)
 			{
 				RIFF = Encoding.ASCII.GetBytes("XWMA");
 			}
@@ -186,10 +185,6 @@ namespace TCCS
 			if (DpdsSize != null)
 			{
 				FullSize += 8 + (int)DpdsSize;
-			}
-			if (1 == 2) // if SeekSize != null
-			{
-				FullSize += 8 + (int)SeekSize;
 			}
 			StreamWriter.Write(Encoding.ASCII.GetBytes("RIFF"));
 			StreamWriter.Write((uint)FullSize);
@@ -202,99 +197,45 @@ namespace TCCS
 				WriteChunk(StreamWriter, Encoding.ASCII.GetBytes("dpds"), Dpds);
 			}
 
-			if (Seek != null && Seek.Length > 0)
-			{
-				// Unimplemented until I fix up WaveSeek tables, but this weird xWMA WaveFormat works just fine for Terraria.
-				/*
-				StreamWriter.Write(Encoding.ASCII.GetBytes("WaveSeek"));
-				StreamWriter.Write((uint)Seek.Length);
-				byte[] result = new byte[Seek.Length * sizeof(uint)];
-				Buffer.BlockCopy(Seek, 0, result, 0, result.Length);
-				StreamWriter.Write(result);
-                */
-			}
 			WriteChunk(StreamWriter, Encoding.ASCII.GetBytes("data"), Data);
 
-			string Target = string.Format("{0}/{1}", Directory, SongName);
-			string BaseName = Target;
-			string Extension = "O.wav";
+			var (pcmBytes, _, _) = AudioDecoder.DecodeContainerToPcm16(WaveStream.ToArray(), (int)SampleRate, ChannelCount);
 
-			if (Format.Encoding == EncodingType.XMA2)
-			{
-				Extension = "O.xma";
-			}
-			else if (Format.Encoding == EncodingType.WMAudio2 | Format.Encoding == EncodingType.WMAudio3)
-			{
-				Extension = "O.xwma";
-			}
-			Target += Extension;
-
-			using (FileStream WaveFile = new(Target, FileMode.Create, FileAccess.Write))
-			{
-				WaveStream.WriteTo(WaveFile);
-			}
-
-			if (Format.Encoding == EncodingType.XMA2)
-			{
-				Process Converter = new();
-				Converter.StartInfo.FileName = "xma2encode.exe";
-				Converter.StartInfo.Arguments = string.Format("{0} /DecodeToPCM {1}", "\"" + Target + "\"", "\"" + Target[..^4] + ".wav" + "\"");
-				Converter.StartInfo.UseShellExecute = false;
-				Converter.StartInfo.RedirectStandardOutput = true;
-				Converter.Start();
-				Converter.WaitForExit();
-				File.Delete(Target);
-			}
-
-			if (Format.Encoding == EncodingType.WMAudio2 | Format.Encoding == EncodingType.WMAudio3)
-			{
-				Process Converter = new();
-				Converter.StartInfo.FileName = "xwmaencode.exe";
-				Converter.StartInfo.Arguments = string.Format("{0} {1}", "\"" + Target + "\"", "\"" + Target[..^5] + ".wav" + "\"");
-				Converter.StartInfo.UseShellExecute = false;
-				Converter.StartInfo.RedirectStandardOutput = true;
-				Converter.Start();
-				Converter.WaitForExit();
-				File.Delete(Target);
-			}
-
-			WaveData = new WaveFileReader(BaseName + "O.wav");
-			using (var Writer = new BinaryWriter(File.OpenWrite(BaseName + ".wav")))
-			{
-				ConvertAndWrite(WaveData, Writer);
-				WaveData.Close();
-				Writer.Close();
-			}
-			File.Delete(BaseName + "O.wav");
+			string outputPath = Path.Combine(DirectoryPath, SongName + ".wav");
+			using var Writer = new BinaryWriter(File.Create(outputPath));
+			ConvertAndWrite(pcmBytes, Writer);
 		}
 
-		private void ConvertAndWrite(WaveStream WaveData, BinaryWriter Writer)
+		private void ConvertAndWrite(byte[] pcmBytes, BinaryWriter Writer)
 		{
 			long Start = Writer.BaseStream.Position;
-			long End;
 			int FactData = 0;
-			int TempIdx, BytesRead;
+			int chunkBytes = SampleBufferP.Length * 2;
 			ushort SamplesPerBlock = (ushort)(((BlockAlignment - 7 * ChannelCount) * 8 / (4 * ChannelCount)) + 2);
 			uint DataRate = SampleRate * BlockAlignment / SamplesPerBlock;
 
 			Writer.BaseStream.Position += 0x5A;
-			while ((BytesRead = ((IWaveProvider)WaveData).Read(TempBuffer, 0, TempBuffer.Length)) > 0)
-			{
-				FactData += BytesRead;
 
-				TempIdx = 0;
-				for (int i = 0; i < SampleBufferP.Length; i++)
+			int offset = 0;
+			while (offset < pcmBytes.Length)
+			{
+				int bytesRead = Math.Min(chunkBytes, pcmBytes.Length - offset);
+				FactData += bytesRead;
+
+				Array.Clear(SampleBufferP, 0, SampleBufferP.Length);
+				int samplesRead = bytesRead / 2;
+				for (int i = 0; i < samplesRead; i++)
 				{
-					SampleBufferP[i] = TempBuffer[TempIdx++];
-					SampleBufferP[i] += (short)(TempBuffer[TempIdx++] << 8);
+					int bIdx = offset + i * 2;
+					SampleBufferP[i] = (short)(pcmBytes[bIdx] | (pcmBytes[bIdx + 1] << 8));
 				}
 
 				EncodeBlock(SampleBufferP, ref SampleBufferA);
-
-				for (int i = 0; i < BlockAlignment; i++)
-					Writer.Write(SampleBufferA[i]);
+				Writer.Write(SampleBufferA, 0, BlockAlignment);
+				offset += bytesRead;
 			}
-			End = Writer.BaseStream.Position;
+
+			long End = Writer.BaseStream.Position;
 			FactData /= 4;
 
 			Writer.BaseStream.Position = Start;
@@ -302,7 +243,9 @@ namespace TCCS
 			int Blocks = FactData / SamplesPerBlock;
 			int SampsInLastBlock = FactData % SamplesPerBlock;
 			if (SampsInLastBlock != 0)
+			{
 				Blocks++;
+			}
 
 			uint DataSize = (uint)(Blocks * BlockAlignment);
 			uint FileSize = 82 + DataSize;
@@ -311,13 +254,13 @@ namespace TCCS
 			Writer.Write(FileSize);
 			Writer.Write(Encoding.ASCII.GetBytes("WAVE"));
 			Writer.Write(Encoding.ASCII.GetBytes("fmt "));
-			Writer.Write(50); // Format Size
-			Writer.Write((ushort)2); // MS-ADPCM ID
+			Writer.Write(50);
+			Writer.Write((ushort)2);
 
 			Writer.Write(ChannelCount);
 			Writer.Write(SampleRate);
 			Writer.Write(DataRate);
-			Writer.Write((ushort)BlockAlignment);
+			Writer.Write(BlockAlignment);
 
 			Writer.Write((ushort)4);
 			Writer.Write((ushort)32);
@@ -331,7 +274,7 @@ namespace TCCS
 			}
 
 			Writer.Write(Encoding.ASCII.GetBytes("fact"));
-			Writer.Write((uint)4); // Fact Size
+			Writer.Write((uint)4);
 			Writer.Write((uint)FactData);
 			Writer.Write(Encoding.ASCII.GetBytes("data"));
 			Writer.Write(DataSize);
@@ -437,9 +380,7 @@ namespace TCCS
 		private static int GetBestPredictorIndex(short[] Samples, ref State ADPCM)
 		{
 			int NumSamples = Samples.Length;
-
 			int CoEffNum = ADPCMCoEfficients.Length;
-
 			int BestPredictIdx = 0;
 			int BestPredictErr = int.MaxValue;
 			for (int PairIdx = 0; PairIdx < CoEffNum; PairIdx++)
